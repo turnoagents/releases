@@ -1,8 +1,8 @@
 {
-  "version": "v1.1.0-beta.16",
+  "version": "v1.1.0-beta.17",
   "images": {
     "server": {
-      "reference": "ghcr.io/turnoagents/turno-server:1.1.0-beta.16@sha256:1ec24e0ae7603b4de8fb3155700ac57622f7956697ddc953f7d18f44edae389a"
+      "reference": "ghcr.io/turnoagents/turno-server:1.1.0-beta.17@sha256:e99d207bd0bc07fefb5edd629eebd9832701ef752373a8153a44875c8e005dd2"
     },
     "agent-computer": {
       "reference": "busybox:1.37"
