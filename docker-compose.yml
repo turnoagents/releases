@@ -23,17 +23,17 @@ name: turno-desktop
 # ANCHORS DO YAML, NÃO SERVIÇOS. O env é um mapa compartilhado por `server` e `worker` com `*`:
 # `extends` teria materializado um serviço (`x-shared-env` subia como container, e aparecia em
 # `compose up`). Um anchor fora de `services:` não é serviço para o Compose.
-# O BANCO É O MESMO DA v1.0.1, E A URL TAMBÉM (#395, 22/11). O `.env` do Mac traz um DATABASE_URL para
-# o host (127.0.0.1:5652), que dentro do container aponta para o próprio container; e não traz
-# POSTGRES_PASSWORD. O compose da v1.0.1 fixava a mesma senha e a URL da rede do Compose; este faz
-# igual, para abrir com o `.env` que um Mac já tem. A porta do banco só escuta em loopback.
+# A SENHA DO BANCO É DE CADA INSTALAÇÃO (#959). O app gera `POSTGRES_PASSWORD` e grava no `.env`;
+# o serviço `migrate` a aplica ao papel `turno` em todo `up`. O `:-turno` é só para um app antigo,
+# que não grava a variável, continuar abrindo. O `DATABASE_URL` do `.env` é o do host e é trocado
+# pelo da rede do Compose. A porta do banco não é publicada: nada fora do Compose o usa.
 x-shared-environment: &shared-environment
     EMBEDDED_POSTGRES: "off"
     EMBEDDED_COMPUTER: "on"
     PORT: "3001"
     SERVER_PORT: "3001"
     TENANT_PACKAGE_DIR: /app/examples/empresa
-    DATABASE_URL: postgres://openbot:openbot@postgres:5432/openbot
+    DATABASE_URL: postgres://turno:${POSTGRES_PASSWORD:-turno}@postgres:5432/turno
     AGENT_COMPUTER_URL: ${AGENT_COMPUTER_CONTAINER_URL:-http://127.0.0.1:4100}
     HERMES_BASE_URL: ""
     MANAGED_AGENT_AG_UI_URL: ""
@@ -41,30 +41,32 @@ x-shared-environment: &shared-environment
     HERMES_BRIDGE_HOST: 127.0.0.1
     HERMES_MCP_TOKEN: ${HERMES_MCP_TOKEN:-${MANAGED_AGENT_TOKEN:-}}
     AGENT_COMPUTER_ALLOW_PRIVATE_HOSTS: ""
-    OPENBOT_TOOL_URL: http://127.0.0.1:3001/api/agent-tools/call
-    OPENBOT_EDITION: ${OPENBOT_EDITION:-personal}
-    OPENBOT_SINGLE_USER: ${OPENBOT_SINGLE_USER:-true}
-    OPENBOT_PERSISTENCE: ${OPENBOT_PERSISTENCE:-postgres}
+    TURNO_TOOL_URL: http://127.0.0.1:3001/api/agent-tools/call
+    TURNO_EDITION: ${TURNO_EDITION:-personal}
+    TURNO_SINGLE_USER: ${TURNO_SINGLE_USER:-true}
+    TURNO_PERSISTENCE: ${TURNO_PERSISTENCE:-postgres}
     # OS SEGREDOS E AS CHAVES, COMO A v1.0.1 OS PASSAVA (#395, 22/11). Eles não estão no `.env`: o app os
     # exporta de `.secrets/` ao rodar o Compose. Sem esta lista o servidor subia sem
     # KEY_ENCRYPTION_KEY (não sobe, e as credenciais guardadas não se leem), sem o token das pastas
     # do Mac e sem as chaves de modelo. Mesmos nomes e mesmos padrões do compose da v1.0.1.
     AGENT_TOOL_TOKEN: ${AGENT_TOOL_TOKEN:-}
-    COMPUTER_TOKEN: ${COMPUTER_TOKEN:-openbot-dev-computer-token}
+    COMPUTER_TOKEN: ${COMPUTER_TOKEN:-turno-dev-computer-token}
     KEY_ENCRYPTION_KEY: ${KEY_ENCRYPTION_KEY:-}
     MANAGED_AGENT_TOKEN: ${MANAGED_AGENT_TOKEN:-}
-    SUPERVISOR_TOKEN: ${SUPERVISOR_TOKEN:-openbot-dev-supervisor-token}
-    WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-openbot-dev-worker-secret}
-    OPENBOT_LEARNING_MODEL_TOKEN: ${LEARNING_MODEL_TOKEN:-}
-    OPENBOT_DESKTOP_HOST_TOKEN: ${OPENBOT_DESKTOP_HOST_TOKEN:-}
-    OPENBOT_THIS_MACHINE_HOST: ${OPENBOT_THIS_MACHINE_CONTAINER_HOST:-}
+    SUPERVISOR_TOKEN: ${SUPERVISOR_TOKEN:-turno-dev-supervisor-token}
+    WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-turno-dev-worker-secret}
+    TURNO_LEARNING_MODEL_TOKEN: ${LEARNING_MODEL_TOKEN:-}
+    TURNO_DESKTOP_HOST_TOKEN: ${TURNO_DESKTOP_HOST_TOKEN:-}
+    TURNO_THIS_MACHINE_HOST: ${TURNO_THIS_MACHINE_CONTAINER_HOST:-}
     HERMES_API_KEY: ${HERMES_API_KEY:-}
     OPENAI_API_KEY: ${OPENAI_API_KEY:-}
     ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
     CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
     COMPOSIO_API_KEY: ${COMPOSIO_API_KEY:-}
     ARCADE_API_KEY: ${ARCADE_API_KEY:-}
-    OPENBOT_BROKER_PROVIDER: ${OPENBOT_BROKER_PROVIDER:-}
+    TURNO_BROKER_PROVIDER: ${TURNO_BROKER_PROVIDER:-}
+    # A chave do login do Google que o app traz embutida na montagem; sem ela o botão do Google some.
+    TURNO_GOOGLE_OAUTH_CLIENT_SECRET: ${TURNO_GOOGLE_OAUTH_CLIENT_SECRET:-}
 
 
 services:
@@ -75,16 +77,12 @@ services:
     volumes:
       - postgres-data:/var/lib/postgresql/data
     environment:
-      POSTGRES_DB: openbot
-      POSTGRES_USER: openbot
-      POSTGRES_PASSWORD: openbot
-    ports:
-      # Loopback, e as duas famílias de endereço porque `localhost` não é um endereço só: um cliente
-      # que recebe ::1 primeiro não cai para 127.0.0.1, ele falha.
-      - "127.0.0.1:${POSTGRES_PORT:-5652}:5432"
-      - "[::1]:${POSTGRES_PORT:-5652}:5432"
+      POSTGRES_DB: turno
+      POSTGRES_USER: turno
+      # Só vale no initdb de um volume novo; quem já tem volume é acertado pelo `migrate`.
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-turno}
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U openbot -d openbot"]
+      test: ["CMD", "pg_isready", "-U", "turno", "-d", "turno"]
       interval: 5s
       timeout: 5s
       retries: 10
@@ -108,14 +106,34 @@ services:
     # `/api/usage/me`). Medido no ensaio.
     #
     # O `cd` é o caminho porque o `working_dir` da imagem é `/app` e não chegou a este serviço.
-    command: ["cd /app/server && bun scripts/migrate.ts"]
+    #
+    # A SENHA DO PAPEL, ANTES DE MIGRAR (#959). Este serviço divide a rede do `postgres`, e a imagem
+    # oficial confia em `127.0.0.1`: a troca não precisa da senha antiga, então um `.env` perdido ou
+    # um processo que caiu no meio nunca trancam o banco. `ALTER ROLE` é atômico e repetível. A
+    # senha entra por `\getenv` (nunca em argumento) e o servidor não registra o comando.
+    command:
+      - |
+        set -eu
+        psql -X -q -w -h 127.0.0.1 -U turno -d postgres -v ON_ERROR_STOP=1 <<'SQL'
+        \set VERBOSITY terse
+        \set SHOW_CONTEXT never
+        SET log_statement = 'none';
+        SET log_min_duration_statement = -1;
+        SET log_min_error_statement = 'panic';
+        SET password_encryption = 'scram-sha-256';
+        \getenv password TURNO_DATABASE_PASSWORD
+        ALTER ROLE turno PASSWORD :'password';
+        SQL
+        cd /app/server && exec bun scripts/migrate.ts
+    network_mode: "service:postgres"
     env_file:
       - path: ./.env
         required: false
     environment:
       # O banco é o de fora: o s6 não migra por conta própria neste modo.
       EMBEDDED_POSTGRES: "off"
-      DATABASE_URL: postgres://openbot:openbot@postgres:5432/openbot
+      DATABASE_URL: postgres://turno:${POSTGRES_PASSWORD:-turno}@127.0.0.1:5432/turno
+      TURNO_DATABASE_PASSWORD: ${POSTGRES_PASSWORD:-turno}
     depends_on:
       postgres:
         condition: service_healthy
@@ -124,8 +142,6 @@ services:
       - agent-workspace:/workspace
       - agent-profiles:/profiles
       - hermes-home:/opt/data
-    networks:
-      - data
 
   # A API e o app que ela serve. O único serviço de longa duração.
   server:
@@ -138,12 +154,16 @@ services:
     env_file:
       - path: ./.env
         required: false
+    # Para a regra que impede o usuário do shell do agente de alcançar a porta do Postgres (#959,
+    # `docker/s6/scripts/db-guard.sh`). Só root tem a capacidade; o `pwuser` não.
+    cap_add:
+      - NET_ADMIN
     environment:
       <<: *shared-environment
       # O WORKSPACE DO COMPUTADOR EMBUTIDO (#425 v3). O servidor e o computer dividem o container,
       # então o `share_file` precisa desta raiz para entregar o que o shell do agente criou em
       # `/workspace`. O check de caminho continua valendo: symlink para o segredo é recusado.
-      OPENBOT_AGENT_WORKSPACE: /workspace
+      TURNO_AGENT_WORKSPACE: /workspace
       # O APP PESSOAL ENFORÇA A POLÍTICA (#425 v3). Em report-only, uma imagem/iframe/WebSocket
       # para outra porta de 127.0.0.1 sairia com o cookie `turno-install` (cookie não separa porta).
       # A política é a mesma de #407; aqui ela passa a bloquear, e o e2e confere as telas.
@@ -151,7 +171,7 @@ services:
       # The app's installation secret (#425), given only to the API. s6 writes it to a 0400 file
       # for apiuser on its own volume (/opt/turno-install, outside the Hermes home) and removes it
       # from the environment the computer and the Bot's shell inherit. The file wins over this seed.
-      OPENBOT_INSTALL_TOKEN: ${OPENBOT_INSTALL_TOKEN:-}
+      TURNO_INSTALL_TOKEN: ${TURNO_INSTALL_TOKEN:-}
     ports:
       # 3601 é a porta que o shell verifica; 3610 é a do app. Ambas em loopback: é o Mac de uma
       # pessoa, e o modo single-user só é admitido sem um endereço que a internet alcance.
@@ -186,10 +206,12 @@ services:
       - install-secret:/opt/turno-install
     healthcheck:
       test:
-        - CMD-SHELL
+        - CMD
+        - bun
+        - "-e"
         # Um block scalar: o `? :` do script terminaria um scalar YAML simples no ` : `.
         - >-
-          bun -e "const r = await fetch('http://127.0.0.1:3001/health'); process.exit(r.ok ? 0 : 1)"
+          const r = await fetch('http://127.0.0.1:3001/health'); process.exit(r.ok ? 0 : 1)
       interval: 10s
       timeout: 5s
       retries: 5
@@ -231,7 +253,7 @@ services:
       # `environment` substituiria o mapa inteiro, e o worker reprovaria no `HERMES_PROFILES_HOME`.
       <<: *shared-environment
       SERVER_INTERNAL_URL: http://server:3001
-      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-openbot-dev-worker-secret}
+      WORKER_SHARED_SECRET: ${WORKER_SHARED_SECRET:-turno-dev-worker-secret}
     depends_on:
       migrate:
         condition: service_completed_successfully
@@ -247,7 +269,7 @@ volumes:
   # já é o do projeto `turno-desktop`.
   postgres-data:
   # SEM `name:` EXPLÍCITO, e é a correção do incidente de 22/11. O projeto é sempre `turno-desktop`
-  # (`stack.rs:3437` `DESKTOP_PROJECT`, e `.openbot-project.json` no Mac confirma), então o nome
+  # (`stack.rs:3437` `DESKTOP_PROJECT`, e `.turno-project.json` no Mac confirma), então o nome
   # padrão do Compose já é `turno-desktop_agent-workspace` e companhia: os volumes certos, sem uma
   # linha que os fixe. Com `name:` fixo, um projeto de teste (`-p ensaio`) escrevia nos volumes de
   # verdade — foi assim que um ensaio meu mudou o dono do volume do CEO.
